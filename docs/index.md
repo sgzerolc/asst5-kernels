@@ -1,0 +1,36 @@
+# Docs Index
+
+Navigation for the asst5-kernels project documentation. Each entry is a one-line
+hook — open the file for the full doc.
+
+**Target hardware:** local RTX 5070 Ti (Blackwell consumer, sm_120, 16 GB).
+The course handout assumes H100 (sm_90 Hopper). We are *not* targeting H100
+and are *not* submitting to the popcorn leaderboard — see
+[`playbooks/local-dev-setup.md`](playbooks/local-dev-setup.md).
+
+## Playbooks
+
+| Doc | TL;DR |
+| --- | --- |
+| [local-dev-setup](playbooks/local-dev-setup.md) | How to install the toolchain and run `eval.py test/benchmark/profile` on this machine. |
+
+## Subsystems
+
+One per kernel actively being optimized. Add a new subdirectory when a new
+kernel comes into scope.
+
+| Kernel | TL;DR |
+| --- | --- |
+| [swiglu](subsystems/swiglu/README.md) | Fused Swish-gated MLP block — `Swish(xW+b) ⊙ (xV+c)`. |
+| [histogram](subsystems/histogram/README.md) | Multi-channel histogram, `[1048576, 512] → [512, 256]`. |
+
+## Lessons
+
+| Doc | TL;DR |
+| --- | --- |
+| [docs-bootstrap](lessons/docs-bootstrap.md) | How and why this docs/ tree was set up — env discovery findings. |
+
+## Benchmarks
+
+Runtime snapshots and profile dumps land in `benchmarks/<kernel>/<date>.md`.
+Empty until the first benchmark is recorded.
