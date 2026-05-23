@@ -1,0 +1,24 @@
+[project]
+name = "asst5-kernels"
+version = "0.1.0"
+description = "CS149 PA5: GPU kernel optimization, local-dev fork (RTX 5070 Ti / sm_120)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "torch",
+    "ninja",
+    "setuptools",
+    "triton",
+    "tilelang",
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }

@@ -6,3 +6,6 @@ dump/
 __pycache__/
 setup.sh
 profile_data/
+
+.venv/
+.python-version
