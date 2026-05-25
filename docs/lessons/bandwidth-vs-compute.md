@@ -1,0 +1,117 @@
+---
+name: bandwidth-vs-compute
+description: Roofline model — how to tell whether a GPU kernel is bandwidth-bound or compute-bound, what to do about each, with concrete numbers for this RTX 5070 Ti.
+---
+
+# Bandwidth-bound vs Compute-bound
+
+> **TL;DR:** Every kernel hits one of two ceilings first — math throughput
+> or memory throughput. Which one is set by *arithmetic intensity*
+> (FLOPs ÷ bytes). On this 5070 Ti the crossover is ~49 FLOPs/byte. Below
+> that, the memory bus saturates first → bandwidth-bound. Above, the math
+> units saturate first → compute-bound. The diagnosis dictates the cure;
+> mismatched optimizations don't move the needle.
+
+## The two ceilings
+
+| Ceiling | Peak on this 5070 Ti | What you spend it on |
+| --- | --- | --- |
+| Math (FP32) | ~44 TFLOPS | every multiply, add, FMA |
+| Math (tensor cores, FP16/BF16) | ~700 TFLOPS dense | matmul-shaped work |
+| DRAM bandwidth | ~896 GB/s | every byte read/written to global memory |
+
+Both ceilings exist simultaneously. Your kernel hits whichever is lower
+for *its* arithmetic-to-memory mix.
+
+## Arithmetic intensity & the ridge
+
+```
+arithmetic_intensity = FLOPs_performed / bytes_moved_to-or-from_DRAM
+ridge_point          = peak_compute / peak_bandwidth
+                     = 44 TFLOPS / 0.9 TB/s
+                     ≈ 49 FLOPs/byte    (FP32 path)
+```
+
+- AI &lt; ridge → bandwidth-bound. Memory bus saturates before math does.
+- AI &gt; ridge → compute-bound. Math units saturate before memory does.
+
+The tensor-core path raises the ridge proportionally (~780 FLOPs/byte for
+FP16 matmul); a kernel can be "compute-bound for FP32" but "bandwidth-bound
+once you switch to tensor cores."
+
+## Roofline (mental picture)
+
+```
+performance
+(TFLOPS)
+   ^
+44 |- - - - - - - - - +-----------------  ← compute ceiling
+   |                 /
+   |                / ← bandwidth ceiling (slope = 896 GB/s)
+   |               /
+   +--------------+--------------------> arithmetic intensity (FLOPs/byte)
+                  49
+   bandwidth-       compute-
+   bound region     bound region
+```
+
+A measured kernel plots as a point underneath the roof. The piece of roof
+directly above the point is the bottleneck.
+
+## Cure matrix
+
+| Bottleneck | What helps | What doesn't |
+| --- | --- | --- |
+| Bandwidth-bound | coalesced + vectorized loads (`float4`, `uchar4`), shared-memory reuse, kernel fusion to drop intermediate writes, reducing total bytes touched | unrolling math, tensor cores, more FLOPs |
+| Compute-bound | tensor cores, ILP/unrolling, better tile shapes, removing redundant FLOPs | bigger caches, smarter memory layout, prefetching |
+| Latency-bound (third case) | raising occupancy, async copies, double-buffering, removing atomic contention | anything on the other two lists |
+
+The third case is common: both DRAM and compute throughput sit low. That
+usually means a stall — too few warps in flight, atomic serialization,
+sync barriers, or launch overhead. `ncu` is the tool for diagnosing it.
+
+## How to diagnose with `ncu`
+
+`problems/eval.py` extracts these via `parse_ncu_report`:
+
+| Metric | Meaning | What it tells you |
+| --- | --- | --- |
+| `DRAM_Throughput` | % of 896 GB/s peak | near 100% → bandwidth-bound, done with memory work |
+| `Compute_Throughput` | % of peak math | near 100% → compute-bound |
+| `SM_Busy` | % of cycles SMs had work | low → occupancy or scheduling issue |
+| `L1_/L2_Cache_Hit_Rate` | reuse ratios | high L2 hit rate hides DRAM latency; low → you're paying full DRAM cost |
+| atomic-serialize signals (full `--set` only) | shared-mem atomic stalls | when contention serializes a block |
+
+Run via `popcorn-cli profile` (remote) or, locally, the `eval.py profile`
+mode after the reboot that activated `NVreg_RestrictProfilingToAdminUsers=0`.
+See [`playbooks/local-dev-setup.md`](../playbooks/local-dev-setup.md).
+
+## Worked examples in this repo
+
+### Histogram (bandwidth-bound)
+
+- Per input element: 1 byte loaded, ~1 op (decode + atomicAdd).
+- AI ≈ 0.25 FLOPs/byte → 200× below the ridge.
+- Input is 512 MB; floor = `512 MB / 896 GB/s ≈ 0.57 ms`.
+- Optimization story: cut atomic serialization (shared-mem privatization),
+  vectorize byte loads, hit the bandwidth wall, stop. See
+  [`docs/subsystems/histogram/`](../subsystems/histogram/README.md).
+
+### SwiGLU (compute-bound)
+
+- A `[B·S, in] × [in, hidden]` matmul does `2·B·S·in·hidden` FLOPs and
+  touches `O(B·S·in + in·hidden + B·S·hidden)` bytes once tiled.
+- For the test shape (`B·S=16384, in=2048, hidden=4096`): hundreds of
+  GFLOPs vs ~MBs of unique data → AI in the thousands → well above the
+  ridge.
+- Optimization story: use tensor cores (TF32 / BF16 / FP16), match tile
+  shapes to wgmma/wmma, fuse the two GEMMs + activation so each `x` tile
+  is loaded once. See [`docs/subsystems/swiglu/`](../subsystems/swiglu/README.md).
+
+## When AI changes mid-kernel
+
+A reduction starts memory-bound (load all the elements) but tail phases
+become bandwidth-trivial (few bytes, few ops). Compute the AI of the
+*dominant phase*, not the whole kernel — or split into separately
+profiled kernels. `ncu` reports per-kernel, so this happens naturally if
+you don't over-fuse.

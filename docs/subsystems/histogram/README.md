@@ -26,12 +26,20 @@ histogram[c][b] = | { i : array[i][c] == b } |
 | `length` | 1,048,576 |
 | `num_channels` | 512 |
 | `num_bins` | 256 |
+| Input dtype | `torch.uint8` (1 byte) — confirmed at `reference.py:55` |
 | Total bin updates | `length × num_channels` = ~537 M atomic ops if naïve |
 | Output size | `512 × 256 × 4 B` = 512 KB |
-| Input size | `1,048,576 × 512 × 4 B` = 2 GB (if int32) |
+| Input size | `1,048,576 × 512 × 1 B` = **512 MB** |
 
 The output is small enough to live in shared memory **per block** for a
 modest channel-subset — that's the key structural fact.
+
+### Reference shape (PyTorch)
+
+`reference.py` is a Python `for c in range(num_channels):` loop calling
+`torch.bincount` 512 times — i.e. 512 sequential kernel launches reading
+~1 MB each. Most of its runtime is launch overhead, not real work. Any
+single fused kernel should beat it by a large margin.
 
 ## Where the code lives
 
@@ -59,16 +67,19 @@ shared bins. To be validated by profiling, not chosen by intuition:
    the same bin serialize on the shared-memory atomic. Sub-histograms per
    warp (or per thread, then warp-reduce) can help when the value
    distribution is concentrated.
-4. **Bandwidth check.** Input is 2 GB; on this 5070 Ti (~896 GB/s peak),
-   the floor is ~2.2 ms just to read the input once. Anything close to
-   that floor means the kernel is bandwidth-bound and further atomic
-   optimization is dead weight.
+4. **Bandwidth check.** Input is 512 MB (uint8); on this 5070 Ti
+   (~896 GB/s peak), the floor is ~0.57 ms just to read the input once.
+   Anything close to that floor means the kernel is bandwidth-bound and
+   further atomic optimization is dead weight. See
+   [`docs/lessons/bandwidth-vs-compute.md`](../../lessons/bandwidth-vs-compute.md)
+   for the roofline model.
 
 ## Status
 
-- [ ] `submission.py` exists
-- [ ] First correctness pass via `eval.py test`
-- [ ] First benchmark recorded under `docs/benchmarks/histogram/`
-- [ ] First profile interpreted (memory-bound? atomic-contention-bound?)
+- [x] `submission.py` exists (inline CUDA via `torch.utils.cpp_extension.load_inline`)
+- [x] Correctness pass via `eval.py test`
+- [x] Benchmark recorded — see [`docs/benchmarks/histogram/2026-05.md`](../../benchmarks/histogram/2026-05.md)
+- [x] Profile interpreted — bandwidth-bound at DRAM 67.7 %
 
-Update this list and the TL;DR as work progresses.
+Final: **0.861 ms** (71.3× over the PyTorch reference). See
+[`optimize.md`](optimize.md) for the work log + debrief.

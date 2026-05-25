@@ -37,8 +37,8 @@ re-measure on this card before trusting an H100-targeted recommendation.
 | `tilelang` | ✅ 0.1.9 | imports cleanly (noisy tvm-ffi warnings) |
 | `numpy` | ✅ 2.4.6 | required by torch |
 | `ninja` | ✅ 1.13.0 | for inline CUDA builds |
-| `nvcc` (system) | ❌ not installed | not needed for Python/Triton/TileLang work |
-| `ncu` (system) | ❌ not installed | needed only for profile mode |
+| `nvcc` (system) | ✅ 13.1.115 | `/usr/local/cuda-13.1/bin`, on PATH via `/etc/profile.d/cuda.sh` |
+| `ncu` (system) | ✅ 2025.4.1 | `/opt/nvidia/nsight-compute/2025.4.1/`; `ncu_report` Python at `<that>/extras/python` |
 
 The handout's `requirements.txt` asks for `triton (3.5.1)` and
 `tilelang (0.1.6.post2)`. Those were popcorn server pins; on this local
@@ -115,21 +115,38 @@ Expected output:
 NVIDIA GeForce RTX 5070 Ti (12, 0) 70 SMs
 ```
 
-### 4. (Optional) Install CUDA toolkit + Nsight Compute
+### 4. CUDA toolkit + Nsight Compute (already installed)
 
-Only needed for `eval.py profile` mode or writing inline CUDA.
+Installed via apt from the NVIDIA repo that's already on this box:
 
-- Toolkit version must be compatible with driver 595 (CUDA 13.x).
-- For non-root `ncu`:
-  ```
-  echo "options nvidia NVreg_RestrictProfilingToAdminUsers=0" | \
-    sudo tee /etc/modprobe.d/ncu-permission.conf
-  sudo reboot
-  ```
-- For `eval.py profile`'s `ncu_report` Python import:
-  ```
-  export PYTHONPATH="<cuda>/nsight-compute-<ver>/extras/python:$PYTHONPATH"
-  ```
+```
+sudo apt-get install -y nsight-compute-2025.4.1 cuda-toolkit-13-1
+```
+
+This dropped:
+- `/usr/local/cuda-13.1/` (with `cuda` and `cuda-13` symlinks) — `nvcc`, `cuobjdump`, etc.
+- `/opt/nvidia/nsight-compute/2025.4.1/` — `ncu`, `ncu-ui`, `extras/python/ncu_report.py`
+- `/etc/ld.so.conf.d/{000_cuda,987_cuda-13}.conf` — runtime libs on the linker path.
+
+We added:
+- `/etc/profile.d/cuda.sh` → `export PATH="/usr/local/cuda/bin:$PATH"` (system-wide,
+  picks up at login shell creation).
+- `/etc/modprobe.d/ncu-permission.conf` → `options nvidia NVreg_RestrictProfilingToAdminUsers=0`
+  so `ncu` works as a non-root user. **Requires a reboot to take effect.** Live
+  module reload is blocked by gdm holding `nvidia_drm`.
+
+For `eval.py profile`'s `ncu_report` Python import (per-session, not in PATH):
+```
+export PYTHONPATH="/opt/nvidia/nsight-compute/2025.4.1/extras/python:$PYTHONPATH"
+```
+
+Verify post-reboot (no `sudo` needed):
+```
+ncu --version
+ncu --target-processes all --section LaunchStats $(which uv) run python -c \
+  "import torch; torch.randn(1024, device='cuda').mul_(2); torch.cuda.synchronize()"
+```
+Last command should print a `LaunchStats` block, not `ERR_NVGPUCTRPERM`.
 
 ## Per-session workflow
 
@@ -192,7 +209,6 @@ export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6
 
 ## Open items
 
-- [ ] Install CUDA toolkit + Nsight Compute (needed for `eval.py profile`).
 - [ ] Tilelang's "duplicate field" import warnings are cosmetic — silence
       via env var if they prove annoying.
 - [ ] Decide whether to chase torch 2.12+cu130 (newer) by switching the

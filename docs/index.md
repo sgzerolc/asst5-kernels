@@ -28,7 +28,14 @@ kernel comes into scope.
 
 | Doc | TL;DR |
 | --- | --- |
+| [bandwidth-vs-compute](lessons/bandwidth-vs-compute.md) | Roofline model — how to tell which ceiling a kernel hits and what cures help. Ridge ≈ 49 FLOPs/byte on this 5070 Ti. |
 | [docs-bootstrap](lessons/docs-bootstrap.md) | How and why this docs/ tree was set up — env discovery findings. |
+
+## Completed tasks
+
+| Doc | TL;DR |
+| --- | --- |
+| [histogram/optimize](subsystems/histogram/optimize.md) | ✅ 0.861 ms — 71.3× over PyTorch ref. Ladder: Triton naive → CUDA shared-mem privatization → vectorized `uint8` loads. Bandwidth-bound at DRAM 67.7 %. |
 
 ## Benchmarks
 
