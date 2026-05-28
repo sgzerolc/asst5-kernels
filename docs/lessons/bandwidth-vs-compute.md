@@ -70,6 +70,19 @@ The third case is common: both DRAM and compute throughput sit low. That
 usually means a stall — too few warps in flight, atomic serialization,
 sync barriers, or launch overhead. `ncu` is the tool for diagnosing it.
 
+> **Trap (learned the hard way on histogram):** a DRAM throughput in the
+> 60–70 % range is *not* by itself proof of a bandwidth wall. If achieved
+> occupancy is low, the bus is idling because too few warps are in flight to
+> hide latency — that's the *latency-bound* third case wearing a
+> bandwidth-bound costume. **Always read achieved occupancy
+> (`sm__warps_active.avg.pct_of_peak_sustained_active`) before concluding
+> "bandwidth-bound."** The histogram kernel sat at DRAM 67.7 % and was
+> declared done; it was actually pinned to 16.75 % occupancy by a 64 KB
+> shared-mem footprint (1 block/SM). Halving the footprint to raise occupancy
+> to 49 % lifted DRAM to 84.5 % and the kernel got 15 % faster. See
+> [`subsystems/histogram/optimize.md`](../subsystems/histogram/optimize.md)
+> (Second Pass).
+
 ## How to diagnose with `ncu`
 
 `problems/eval.py` extracts these via `parse_ncu_report`:
@@ -94,8 +107,11 @@ See [`playbooks/local-dev-setup.md`](../playbooks/local-dev-setup.md).
 - AI ≈ 0.25 FLOPs/byte → 200× below the ridge.
 - Input is 512 MB; floor = `512 MB / 896 GB/s ≈ 0.57 ms`.
 - Optimization story: cut atomic serialization (shared-mem privatization),
-  vectorize byte loads, hit the bandwidth wall, stop. See
-  [`docs/subsystems/histogram/`](../subsystems/histogram/README.md).
+  vectorize byte loads — then the subtle part: a 64 KB smem footprint capped
+  occupancy at 16.75 % and DRAM stalled at 67.7 % (looked bandwidth-bound, was
+  latency-bound). Shrinking smem to lift occupancy to 49 % pushed DRAM to
+  84.5 % — *now* bandwidth-bound — then stop. Final 0.731 ms, 84× over ref.
+  See [`docs/subsystems/histogram/`](../subsystems/histogram/README.md).
 
 ### SwiGLU (compute-bound)
 

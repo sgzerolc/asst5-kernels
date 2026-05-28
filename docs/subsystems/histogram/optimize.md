@@ -1,12 +1,13 @@
 # Optimize Histogram
 
-> **TL;DR:** ✅ Done. Final: **0.861 ms** (71.3× over PyTorch reference of
-> 61.4 ms), DRAM 67.7 % — bandwidth-bound. Ladder: Triton naive global
-> atomics (8.864 ms) → CUDA shared-mem privatization (1.024 ms) → CUDA +
-> vectorized `uint8` loads (0.861 ms). One detour: a Triton "privatization"
-> via dense one-hot inflated compute 256× and was *slower* than v0.
+> **TL;DR:** ✅ Done. Final: **0.731 ms** (84× over PyTorch reference of
+> 61.4 ms), DRAM **84.5 %** — genuinely bandwidth-bound. Ladder: Triton naive
+> global atomics (8.864 ms) → CUDA shared-mem privatization (1.024 ms) →
+> vectorized `uint8` loads (0.861 ms) → **occupancy fix (BLOCK_C 64→32,
+> grid_y 16→256): 0.731 ms**. The v2 "bandwidth-bound" call was wrong — it was
+> latency-bound at 16.75 % occupancy; see the Second Pass section.
 >
-> **Last touched:** 2026-05
+> **Last touched:** 2026-05-28
 
 ## Preparation
 
@@ -234,3 +235,139 @@ learned. See [Debrief](#debrief) for what we'd reach for next.
     Beyond ~80 % of theoretical, we'd be in PTX-tuning territory.
   - Update `docs/subsystems/histogram/README.md` status checklist:
     submission exists ✅, correctness ✅, benchmark ✅, profile interpreted ✅.
+
+---
+
+## Second Pass — 2026-05-28: was it really bandwidth-bound?
+
+### Preparation
+
+- **Re-read:** this doc's Step 5 profile + Debrief; `bandwidth-vs-compute.md`
+  (the "latency-bound third case" row — *both* DRAM and compute low → stall).
+- **Trigger:** v2's profile recorded DRAM 67.7 % and called it bandwidth-bound,
+  but never captured **occupancy**. Well-tuned streaming kernels hit 80–90 %
+  of peak DRAM; 67 % with compute at only 29 % is the classic *latency-bound*
+  signature, not a bandwidth wall.
+- **New measurement (ncu, v2 as shipped):**
+
+  | Metric | Value | Reading |
+  | --- | --- | --- |
+  | `sm__warps_active` (achieved occupancy) | **16.75 %** | starved |
+  | `launch__occupancy_limit_shared_mem` | **1 block** | smem is the cap |
+  | `launch__registers_per_thread` | 32 | not the limiter |
+  | `gpu__dram_throughput` | 67.5 % | held back by too few warps |
+  | `sm__throughput` | 29.2 % | — |
+
+  Device: `shared_memory_per_multiprocessor = 102400 B` (100 KB),
+  `max_threads_per_mp = 1536`. v2's 64 KB/block ⇒ 1 resident block = 256
+  threads = 256/1536 = **16.7 % occupancy ceiling**. Matches the achieved 16.75 %.
+
+- **Root cause:** v2 was tuned for cache-line-sized transactions (`BLOCK_C=64`),
+  which forced 64 KB smem, which throttled occupancy to 1 block/SM. The
+  "bandwidth-bound" label was wrong — it's **latency-bound on low occupancy.**
+
+- **Plan:**
+  1. Exp A — `BLOCK_C=32, VEC=4`: 32 KB smem → 3 blocks/SM (~50 % occ ceiling).
+  2. Exp B — `BLOCK_C=16, VEC=4`: 16 KB smem → 6 blocks/SM (~100 % occ ceiling),
+     trades transaction size + extra global-flush traffic for occupancy.
+  3. Re-profile the winner; keep only if it beats 0.861 ms.
+  4. Update kernel + docs; correct the bandwidth-bound framing.
+
+- **Risk:** smaller `BLOCK_C` shrinks each warp's contiguous load and grows
+  global-atomic flush traffic (`grid_x` doubles). int16 smem is unsafe
+  (per-block bin counts can exceed 32767). Measurement decides.
+
+### Execution Log
+
+**Exp A — `BLOCK_C=32, VEC=4`** (32 KB smem → 3 blocks/SM): **0.844 ms**, up from
+0.861. Re-profiled: occupancy 16.75 % → **43.24 %**, DRAM 67.5 % → **74.0 %**.
+Occupancy nearly tripled but runtime moved only 2 % — new limiter surfaced:
+`waves_per_multiprocessor = 1.22`. With only 256 blocks and 3 resident/SM, the
+SMs aren't kept full across waves (partial tail wave).
+
+**Exp B — `BLOCK_C=16, VEC=4`** (16 KB smem → up to 6 blocks/SM): **1.015 ms** —
+*worse*. Past `BLOCK_C=32`, the shrinking per-row transaction (16 B) and the
+doubled global-flush traffic (grid_x=32) outweigh the occupancy gain.
+`BLOCK_C=32` is the footprint sweet spot.
+
+**grid_y sweep at `BLOCK_C=32`** (the Exp A finding said "need more blocks per
+SM across more waves"). Only power-of-2 `grid_y` splits `L=2^20` evenly;
+non-powers (24, 96) leave a heavy tail block and spike the time:
+
+| grid_y | mean (ms) |
+| --- | --- |
+| 16  | 0.844 |
+| 32  | 0.804 |
+| 64  | 0.784 |
+| 128 | 0.765 |
+| **256** | **0.731** ← min |
+| 512 | 0.744 |
+| 1024 | 0.771 |
+| 2048 | 0.975 |
+
+Settled on **`grid_y=256`**. Final ncu: occupancy **49.4 %**, DRAM **84.5 %**,
+`waves_per_mp = 19.5`, duration 723 µs.
+
+### Result
+
+| Config | mean (ms) | occupancy | DRAM % | note |
+| --- | --- | --- | --- | --- |
+| v2 (BLOCK_C=64, grid_y=16) | 0.861 | 16.75 % | 67.5 % | latency-bound, mislabeled "bandwidth-bound" |
+| **v3 (BLOCK_C=32, grid_y=256)** | **0.731** | 49.4 % | **84.5 %** | genuinely bandwidth-bound |
+
+**0.731 ms — 84× over the PyTorch reference (61.4 ms)**, up from 71.3×.
+78 % of the 0.572 ms theoretical floor; DRAM at 84.5 % is the realistic
+streaming ceiling. *Now* legitimately bandwidth-bound — stop here.
+
+### Debrief
+
+- **Outcome:** ✅ 0.861 ms → **0.731 ms** (a further **15 %**), by fixing an
+  occupancy bug that the first pass missed. The kernel was never truly
+  bandwidth-bound at v2 — it was *latency-bound at 16.75 % occupancy*.
+
+- **Root cause of the original miss:** the v2 profile recorded DRAM 67.7 % +
+  compute 29 % and concluded "bandwidth-bound." But *both* throughputs being
+  middling is the textbook *latency-bound* signature (see
+  [`bandwidth-vs-compute.md`](../../lessons/bandwidth-vs-compute.md), the
+  "third case" row). The decisive metric — **achieved occupancy** — was never
+  captured. v2's 64 KB smem/block (chosen for 128-byte cache-line transactions)
+  pinned the kernel to **1 block/SM** = 256/1536 = 16.7 % occupancy ceiling.
+  Too few warps in flight to hide DRAM latency, so the bus idled at 67 %.
+
+- **The fix:** trade transaction size for occupancy. `BLOCK_C=32` → 32 KB →
+  3 blocks/SM, and a high `grid_y` (256) to supply enough blocks to keep all
+  70 SMs full across ~19 waves. DRAM rose 67.5 % → 84.5 %.
+
+- **Pitfalls encountered:**
+  - **"Bandwidth-bound" was asserted without the occupancy number.** A DRAM %
+    in the 60s is *not* proof of a bandwidth wall — it's only proof if
+    occupancy is already high. Always read achieved occupancy before declaring
+    a memory-bound kernel "done."
+  - **Two grid_y anomalies (24 → 0.942, 96 → 0.853)** broke the otherwise
+    monotone sweep. Cause: `L = 2^20` doesn't divide evenly by 24 or 96, so one
+    block per column gets a fat tail of extra rows and serializes the wave.
+    Lesson: when row-splitting a power-of-two length, keep the split factor a
+    power of two.
+  - **The cache-line-transaction intuition (v2) was a local optimum.** Bigger
+    `BLOCK_C` gives prettier transactions but costs occupancy; with 256 int32
+    bins the smem footprint is the dominant constraint. Measuring occupancy,
+    not transaction width, was the right lens.
+
+- **Lessons learned:**
+  - **Occupancy is the first thing to profile on a memory-bound kernel**, not
+    the last. Reorder the `bandwidth-vs-compute` diagnosis checklist to read
+    occupancy *before* concluding bandwidth-bound.
+  - **A mid-range DRAM % with mid-range compute % = suspect latency-bound.**
+    The cure is more warps in flight (occupancy, ILP, async copy), not more
+    vectorization.
+  - **Shared-memory footprint trades against occupancy.** For histograms the
+    bin array sets the floor on smem; pick the *smallest* `BLOCK_C` that still
+    keeps transactions ≥ a sensible width, then push `grid_y` for wave fill.
+
+- **Follow-ups:**
+  - DRAM 84.5 % is a genuine streaming ceiling; the last ~15 % to theoretical
+    is memory-controller overhead. Further gains would need eliminating the
+    output-flush traffic entirely (a 2-pass design) — sub-5 % territory, not
+    worth it.
+  - Corrected the "bandwidth-bound at 67.7 %" claim in `README.md` and the
+    histogram worked example in `bandwidth-vs-compute.md`.

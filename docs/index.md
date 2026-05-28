@@ -24,6 +24,12 @@ kernel comes into scope.
 | [swiglu](subsystems/swiglu/README.md) | Fused Swish-gated MLP block — `Swish(xW+b) ⊙ (xV+c)`. |
 | [histogram](subsystems/histogram/README.md) | Multi-channel histogram, `[1048576, 512] → [512, 256]`. |
 
+## Conventions
+
+| Doc | TL;DR |
+| --- | --- |
+| [style](conventions/style.md) | Coding conventions for kernel work — measure-before-optimize, bandwidth-floor-first, `uv run` verification, the `load_inline` stdout guard. |
+
 ## Lessons
 
 | Doc | TL;DR |
@@ -35,7 +41,7 @@ kernel comes into scope.
 
 | Doc | TL;DR |
 | --- | --- |
-| [histogram/optimize](subsystems/histogram/optimize.md) | ✅ 0.861 ms — 71.3× over PyTorch ref. Ladder: Triton naive → CUDA shared-mem privatization → vectorized `uint8` loads. Bandwidth-bound at DRAM 67.7 %. |
+| [histogram/optimize](subsystems/histogram/optimize.md) | ✅ 0.731 ms — 84× over PyTorch ref. Ladder: Triton naive → CUDA privatization → vectorized loads → occupancy fix. Bandwidth-bound at DRAM 84.5 % (v2's 67.7 % was a misdiagnosed latency-bound state). |
 
 ## Benchmarks
 

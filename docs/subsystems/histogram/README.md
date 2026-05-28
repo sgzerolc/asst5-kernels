@@ -2,10 +2,10 @@
 
 > **TL;DR:** Multi-channel histogram: count value occurrences per channel
 > for an `[length, num_channels]` integer tensor. Test shape is
-> `[1048576, 512]` → output `[512, 256]` (256 bins). No optimized
-> implementation written yet.
+> `[1048576, 512]` → output `[512, 256]` (256 bins). Optimized to
+> **0.731 ms** (84× over PyTorch ref), bandwidth-bound at DRAM 84.5 %.
 >
-> **Last touched:** 2026-05
+> **Last touched:** 2026-05-28
 
 ## What it computes
 
@@ -79,7 +79,10 @@ shared bins. To be validated by profiling, not chosen by intuition:
 - [x] `submission.py` exists (inline CUDA via `torch.utils.cpp_extension.load_inline`)
 - [x] Correctness pass via `eval.py test`
 - [x] Benchmark recorded — see [`docs/benchmarks/histogram/2026-05.md`](../../benchmarks/histogram/2026-05.md)
-- [x] Profile interpreted — bandwidth-bound at DRAM 67.7 %
+- [x] Profile interpreted — bandwidth-bound at DRAM **84.5 %** (after an
+  occupancy fix; v2's "67.7 % bandwidth-bound" was a misdiagnosed
+  latency-bound state at 16.75 % occupancy)
 
-Final: **0.861 ms** (71.3× over the PyTorch reference). See
-[`optimize.md`](optimize.md) for the work log + debrief.
+Final: **0.731 ms** (84× over the PyTorch reference). See
+[`optimize.md`](optimize.md) for the work log + debrief — including the
+Second Pass that found the occupancy bug.
