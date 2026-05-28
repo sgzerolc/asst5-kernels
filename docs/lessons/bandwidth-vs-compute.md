@@ -124,6 +124,21 @@ See [`playbooks/local-dev-setup.md`](../playbooks/local-dev-setup.md).
   shapes to wgmma/wmma, fuse the two GEMMs + activation so each `x` tile
   is loaded once. See [`docs/subsystems/swiglu/`](../subsystems/swiglu/README.md).
 
+### FlashAttention (compute-bound, measured)
+
+- Two fp16 matmuls (QKᵀ then PV) dominate; tiling + online softmax keep the
+  `S×S` scores on-chip so DRAM traffic is tiny relative to the FLOPs.
+- Measured (`ncu`, small case): **Compute 75–82 %, DRAM 11 %, L2 hit 78–88 %** —
+  a textbook compute-bound point. The cure was tensor cores (`tl.dot`) + the
+  fusion, not memory work; the residual ~20 % is the softmax (`exp2`/max/sum)
+  interleaved with the mma pipeline, which is inherent.
+- **Re-tune per GPU.** The H100 Triton-tutorial config (BLOCK_M=128,
+  BLOCK_N=64, num_stages=3–4) was *beaten* on this consumer Blackwell (sm_120)
+  by BLOCK_N=32, num_stages=2 — smaller key tiles and shallow pipelining suit
+  the smaller smem/occupancy budget. Autotune found it; the H100 defaults
+  would have left ~30 % on the table. Same moral as the playbook: re-measure
+  on this card. See [`docs/subsystems/flashattention/`](../subsystems/flashattention/README.md).
+
 ## When AI changes mid-kernel
 
 A reduction starts memory-bound (load all the elements) but tail phases
