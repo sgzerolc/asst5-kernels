@@ -20,13 +20,17 @@ _CUDA_SRC = r"""
 #include <cuda_runtime.h>
 #include <cstdint>
 
-// v2: vectorized uint8 loads (uint32_t = 4 bytes/thread) + larger BLOCK_C
-//     so each warp's transaction approaches a full 128-byte cache line.
-constexpr int BLOCK_C         = 64;          // channels / block; smem = 64*256*4 = 64 KB
+// v3: vectorized uint8 loads (uint32_t = 4 bytes/thread). BLOCK_C=32 keeps
+//     smem at 32 KB so 3 blocks fit per SM (100 KB/SM) — occupancy is the
+//     real limiter, not transaction size. BLOCK_C=64 (v2) looked good on
+//     paper (128-byte cache-line transactions) but pinned 1 block/SM →
+//     16.75 % occupancy → DRAM stalled at 67 %. At BLOCK_C=32 + high grid_y,
+//     occupancy 49 % and DRAM 84.5 %. See optimize.md (Second Pass).
+constexpr int BLOCK_C         = 32;          // channels / block; smem = 32*256*4 = 32 KB
 constexpr int VEC             = 4;           // bytes / load
-constexpr int THREADS_PER_ROW = BLOCK_C / VEC;   // = 16
+constexpr int THREADS_PER_ROW = BLOCK_C / VEC;   // = 8
 constexpr int THREADS         = 256;
-constexpr int ROWS_PER_ITER   = THREADS / THREADS_PER_ROW;   // = 16
+constexpr int ROWS_PER_ITER   = THREADS / THREADS_PER_ROW;   // = 32
 
 __global__ void hist_priv_kernel(
     const uint8_t* __restrict__ array,   // [L, C], row-major
@@ -53,7 +57,7 @@ __global__ void hist_priv_kernel(
 
     if (channels_in_range) {
         for (int l = l_start + row_lane; l < l_end; l += ROWS_PER_ITER) {
-            // 4-byte aligned load: c_base is multiple of 64, c_off0 is multiple of 4,
+            // 4-byte aligned load: c_base is multiple of 32, c_off0 is multiple of 4,
             // C=512 is multiple of 4 ⇒ &array[l*C + c_base + c_off0] is uint32-aligned.
             const uint32_t packed = *reinterpret_cast<const uint32_t*>(
                 &array[l * C + c_base + c_off0]);
@@ -102,11 +106,16 @@ torch::Tensor histogram_priv(torch::Tensor array, int64_t num_bins) {
         torch::dtype(torch::kInt32).device(array.device()));
 
     const int grid_x = (C + BLOCK_C - 1) / BLOCK_C;
-    const int grid_y = 16;     // tuned: y={8,16}≈0.86 ms (flat optimum); y=32→0.87; y=64→0.90.
+    // tuned (BLOCK_C=32, power-of-2 only — L=2^20 splits evenly): y=64→0.784,
+    // y=128→0.765, y=256→0.732 (min), y=512→0.744, y=1024→0.771. High grid_y
+    // gives enough blocks to keep ~3/SM resident across many waves (occupancy
+    // ↑); past 256 the global-flush traffic outgrows the occupancy payoff.
+    const int grid_y = 256;
     dim3 grid(grid_x, grid_y);
     const size_t smem_bytes = (size_t)BLOCK_C * B * sizeof(int32_t);
 
-    // 64 KB > the 48 KB default smem limit per block — opt in.
+    // 32 KB is under the 48 KB default smem limit, so the opt-in is no longer
+    // strictly required — kept harmlessly in case BLOCK_C is bumped back up.
     static bool s_attr_set = false;
     if (!s_attr_set) {
         cudaFuncSetAttribute(
