@@ -21,7 +21,7 @@ kernel comes into scope.
 
 | Kernel | TL;DR |
 | --- | --- |
-| [swiglu](subsystems/swiglu/README.md) | Fused Swish-gated MLP block — `Swish(xW+b) ⊙ (xV+c)`. |
+| [swiglu](subsystems/swiglu/README.md) | Fused Swish-gated MLP — `Swish(xW+b) ⊙ (xV+c)`. ✅ 12.307 ms (1.69× over ref) via `@torch.compile` + TF32 cuBLAS. |
 | [histogram](subsystems/histogram/README.md) | Multi-channel histogram, `[1048576, 512] → [512, 256]`. |
 | [flashattention](subsystems/flashattention/README.md) | Fused tiled SDPA, `(B,N,S,D)` fp16. Compute-bound; Triton kernel at 0.422/11.671 ms, ~1.05× faster than SDPA. |
 
@@ -36,6 +36,7 @@ kernel comes into scope.
 | Doc | TL;DR |
 | --- | --- |
 | [bandwidth-vs-compute](lessons/bandwidth-vs-compute.md) | Roofline model — how to tell which ceiling a kernel hits and what cures help. Ridge ≈ 49 FLOPs/byte on this 5070 Ti. |
+| [precision-vs-reference](lessons/precision-vs-reference.md) | A 1e-2 checker against a cuBLAS reference is a backend-equality constraint — Triton TF32 ≠ cuBLAS TF32 bit-pattern-wise at K~2000. |
 | [docs-bootstrap](lessons/docs-bootstrap.md) | How and why this docs/ tree was set up — env discovery findings. |
 
 ## Completed tasks
@@ -44,6 +45,7 @@ kernel comes into scope.
 | --- | --- |
 | [histogram/optimize](subsystems/histogram/optimize.md) | ✅ 0.731 ms — 84× over PyTorch ref. Ladder: Triton naive → CUDA privatization → vectorized loads → occupancy fix. Bandwidth-bound at DRAM 84.5 % (v2's 67.7 % was a misdiagnosed latency-bound state). |
 | [flashattention/optimize](subsystems/flashattention/optimize.md) | ✅ 0.422 / 11.671 ms (small / medium) — 3.09× / 3.88× over ref, ~1.05× faster than SDPA. Triton fused flash forward, tensor cores via `tl.dot`. Compute-bound at 75–82 % compute throughput. |
+| [swiglu/optimize](subsystems/swiglu/optimize.md) | ✅ 12.307 ms — 1.69× over ref via `@torch.compile`: cuBLAS TF32 GEMMs at 95 % compute peak + Inductor-fused Triton epilogue at 87 % DRAM. Hand-written Triton dual-GEMM lost — see [`lessons/precision-vs-reference.md`](lessons/precision-vs-reference.md). |
 
 ## Benchmarks
 

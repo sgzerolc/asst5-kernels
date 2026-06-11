@@ -1,10 +1,12 @@
 # SwiGLU Subsystem
 
 > **TL;DR:** Fused activation `Swish(xW + b) ⊙ (xV + c)` mapping
-> `[B, S, in] → [B, S, hidden]`. No optimized implementation written yet —
-> only the reference PyTorch baseline exists in `problems/swiglu/reference.py`.
+> `[B, S, in] → [B, S, hidden]`, fp32. ✅ **12.307 ms — 1.69× over the
+> reference**. Two cuBLAS TF32 GEMMs (95 % compute peak) + one Inductor-fused
+> Triton epilogue (87 % DRAM peak). Hand-written Triton dual-GEMM lost to
+> cuBLAS — see [`optimize.md`](optimize.md).
 >
-> **Last touched:** 2026-05
+> **Last touched:** 2026-06
 
 ## What it computes
 
@@ -16,12 +18,13 @@ where Swish(x) = x * sigmoid(beta * x)
 - `x`: `[B, S, in_features]`
 - `W`, `V`: `[in_features, hidden_size]`
 - `b`, `c`: `[hidden_size]`
-- `beta`: scalar
+- `beta`: scalar (always 1.0 in the test)
 
-Output: `[B, S, hidden_size]`.
+Output: `[B, S, hidden_size]`. fp32 throughout. Checker
+`rtol = atol = 1e-2` (`reference.py:77`).
 
-It is structurally two GEMMs that share the same `x` input, followed by an
-elementwise fused activation/gate.
+Structurally two GEMMs sharing the same `x`, followed by an elementwise
+gate. With beta=1, `Swish == F.silu`.
 
 ## Where the code lives
 
@@ -30,27 +33,36 @@ elementwise fused activation/gate.
 | `problems/swiglu/reference.py` | PyTorch baseline + correctness checker |
 | `problems/swiglu/task.py` | TestSpec / shape config |
 | `problems/swiglu/test_cases/test.txt` | Shapes used by `eval.py` |
-| `problems/swiglu/templates/template.py` | Submission skeleton (Python/Triton/TileLang) |
+| `problems/swiglu/templates/template.py` | Submission skeleton |
 | `problems/swiglu/templates/template.cu` | Submission skeleton (CUDA) |
-| `problems/swiglu/submission.{py,cu}` | (to be written) our implementation |
+| `problems/swiglu/submission.py` | our implementation |
 
-## Optimization sketch (not yet executed)
+## Test shape (`test_cases/test.txt`)
 
-Three obvious axes — to be validated by profiling, not chosen by intuition:
+```
+batch_size: 256; in_features: 2048; hidden_size: 4096; seed: 8846; seq: 64
+```
 
-1. **Fuse the two GEMMs over the shared `x` operand.** Naïve PyTorch issues
-   two `torch.matmul` calls + an elementwise pass. The two matmuls read `x`
-   twice. A single kernel can load each `x` tile once.
-2. **Fuse the activation/gate.** Avoid materializing intermediate
-   `[B, S, hidden]` tensors for the two MLP outputs.
-3. **Use tensor cores.** `hidden_size` and `in_features` are typically
-   multiples of 16/64 — match the wgmma/wmma tile shapes for sm_120.
+`M = B*S = 16384`, `K = 2048`, `N = 4096`. Two GEMMs ≈ 550 GFLOP total,
+AI ≈ 1200 FLOP/byte → **compute-bound**.
+
+## Baseline (2026-06, RTX 5070 Ti)
+
+| Config | mean | notes |
+| --- | --- | --- |
+| Reference (`ref_kernel`, fp32 cuBLAS) | 20.815 ms | floor to beat |
+| **Submission (`@torch.compile` + TF32)** | **12.307 ms** | 1.69× over reference |
 
 ## Status
 
-- [ ] `submission.py` exists
-- [ ] First correctness pass via `eval.py test`
-- [ ] First benchmark recorded under `docs/benchmarks/swiglu/`
-- [ ] First profile interpreted (compute-bound vs bandwidth-bound)
+- [x] `submission.py` implements TF32-enabled `F.silu(x@W+b) * (x@V+c)` under
+  `@torch.compile(fullgraph=True)` — cuBLAS for the GEMMs, Inductor-fused
+  Triton kernel for the silu/multiply/store epilogue.
+- [x] Correctness pass via `eval.py test`
+- [x] Benchmark recorded — see
+  [`docs/benchmarks/swiglu/2026-06.md`](../../benchmarks/swiglu/2026-06.md)
+- [x] Profile interpreted — compute-bound at 95 % compute throughput on the
+  GEMMs; epilogue bandwidth-bound at 87 % DRAM
 
-Update this list and the TL;DR as work progresses.
+See [`optimize.md`](optimize.md) for the plan, work log (including the failed
+hand-written Triton dual-GEMM path), and debrief.
