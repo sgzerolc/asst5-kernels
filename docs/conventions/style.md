@@ -58,6 +58,41 @@ work") require constant clarification.
 
 When splitting a change, order commits: doc → helper → feature/fix → test.
 
+### Semantic commit messages
+
+Format: `<type>(<scope>): <subject>`
+
+`<scope>` is optional. `<subject>` is present tense, lowercase, no trailing period.
+
+```
+feat: add hat wobble
+^--^  ^------------^
+|     |
+|     +-> Summary in present tense.
+|
++-------> Type: chore, docs, feat, fix, refactor, style, or test.
+```
+
+Types:
+
+- `feat` — new feature for the user (not a new feature for the build script)
+- `fix` — bug fix for the user (not a fix to a build script)
+- `docs` — changes to the documentation
+- `style` — formatting, missing semicolons, etc; no production code change
+- `refactor` — refactoring production code, e.g. renaming a variable
+- `test` — adding missing tests or refactoring tests; no production code change
+- `chore` — updating build tasks, package manifests, etc; no production code change
+
+### Small commits
+
+Keep each commit small — usually under ~1000 lines of diff. If a change is
+larger, split it along the doc → helper → feature/fix → test ordering above,
+or by independent logical units that each compile/test on their own.
+
+Do not bundle a stack of commits into a single push. Push (or hand back for
+review) in small batches so each commit can be reviewed, reverted, or
+bisected on its own. When in doubt, push less.
+
 ---
 
 # Project-Specific: GPU Kernel Optimization
