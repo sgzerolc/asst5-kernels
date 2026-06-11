@@ -1,0 +1,3 @@
+grid_size: 200; n_steps: 10; seed: 9231
+grid_size: 400; n_steps: 10; seed: 9231
+grid_size: 550; n_steps: 10; seed: 9231
